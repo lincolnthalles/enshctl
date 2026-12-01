@@ -40,14 +40,13 @@ Toolchain: pyrefly `preset = "strict"`, full annotations on new code. Ruff `sele
 - One owning capability per behavior. When code changes behavior, update the owning spec in the same change; limit cleanup to touched capabilities.
 - Terms follow `docs/GLOSSARY.md` (per `domain-modeling` skill; domain-only, never general programming concepts). Architecture terms (`module`, `interface`, `seam`, `adapter`, `depth`, `leverage`, `locality`) follow codebase-design skill and never enter `docs/GLOSSARY.md`; durable _why_ goes to `docs/adr/` only when hard to reverse, surprising, and traded off. This triple gate overrules any skill suggestion to record more.
 - Spec change is done only when `openspec validate --specs` passes and every touched requirement passes the refactor test in `openspec/config.yaml` (`rules.specs`).
-- Architecture reviews stay report-only until a candidate is chosen; implementation follows ownership and the Workflow gate above.
 
 ## Rules
 
 - Prefer correctness and robustness over convenience. Roll back safely and clean up; never leave partial installs, restores, or backups behind.
 - Verify runtime command calls inside the dev container before editing code.
 - Do NOT default to circumventing linters or type checkers. When following a rule is truly not practical, a scoped ignore belongs in `pyproject.toml` with a why-comment.
-- Do NOT weaken specs merely to agree with bad implementations or bad designs; the priority is achieving correct and predictable behavior from the user's perspective; push back and grill the user whenever you can't reconcile specs with high confidence that it won't degrade the software.
+- Do NOT weaken specs merely to agree with bad implementations or bad designs; the priority is achieving safe, correct and predictable behavior from the user's perspective; push back and grill the user whenever you can't reconcile specs with high confidence that it won't degrade the software.
 
 ## Code Style
 
