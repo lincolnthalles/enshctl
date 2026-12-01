@@ -7,12 +7,10 @@ import zipfile
 import zlib
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import zstandard
 
-if TYPE_CHECKING:
-    from enshctl.backup.excludes import BackupExcludes
+from enshctl.backup.excludes import BackupExcludes
 
 logger = logging.getLogger(__name__)
 
