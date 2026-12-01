@@ -505,65 +505,119 @@ packet in that window is retained. Outgoing probe traffic SHALL be ignored.
 - **THEN** the paused controller SHALL observe it
 - **AND** the server SHALL resume instead of discarding the event
 
+### Requirement: Session failure evidence
+
+Auto Pause SHALL treat `Session failed for peer ... with error <code>` and
+`Begin auth session failed with peer ... (error <code>)` lines as session failure evidence
+regardless of the error code. Evidence SHALL carry the Steam ID when the peer is given as
+`(steamid:...)` or the handle was seen in an `Added peer ... (steamid:...)` line. Attribution SHALL
+be discarded when the peer disconnects or is removed.
+
+#### Scenario: Non-4003 failures trigger recovery
+
+- **WHEN** the server wakes and two failure lines with a code other than 4003 arrive within 60
+  seconds
+- **THEN** one recovery restart SHALL be requested
+
+#### Scenario: Handle failures use the added peer Steam ID
+
+- **WHEN** `AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS` names the account from an `Added peer` line and two
+  failures arrive for that handle
+- **THEN** one recovery restart SHALL be requested
+
+#### Scenario: Disconnect discards attribution
+
+- **WHEN** a peer with a Steam ID disconnects and a later failure arrives for that handle while the
+  filter names that Steam ID
+- **THEN** no recovery restart SHALL be requested
+
 ### Requirement: Post-wake session recovery
 
-After resuming through a Wake event or an operator resume, Auto Pause SHALL observe
-`Session failed for peer ... with error 4003` lines. Two such failures within 60 seconds, before a
-completed join, SHALL request one recovery restart. A completed join — a `Remote player added` line
-for a new handle, any machine login, or any valid player name line (see `Pending join evidence`) —
-SHALL clear the guard. The guard SHALL stay armed until a completed join and SHALL request at most
-one recovery restart per resume. A later pause, disable,
-stream end, or shutdown SHALL clear the guard. The request SHALL log
-`Auto Pause: requesting a recovery restart after repeated session errors (4003)`; the restart
-mechanics are owned by `server-lifecycle`.
+After a Wake event or operator resume, two session failures (see `Session failure evidence`) within
+60 seconds, before a completed join, SHALL request one recovery restart. A completed join (see
+`Pending join evidence`) SHALL clear the guard. It SHALL request at most one restart per resume and
+clear on a later pause, disable, stream end, or shutdown. The request SHALL log
+`Auto Pause: requesting a recovery restart after repeated session errors`; `server-lifecycle` owns
+the restart mechanics.
 
-#### Scenario: Repeated 4003 after wake triggers the guard
+#### Scenario: Repeated failures after wake trigger the guard
 
-- **WHEN** the server wakes, two `Session failed ... error 4003` lines arrive within 60 seconds, and
-  no completed join occurs
+- **WHEN** the server wakes, two session failures arrive within 60 seconds, and no completed join
+  occurs
 - **THEN** Auto Pause SHALL log the recovery restart warning
 - **AND** it SHALL request one recovery restart
 
-#### Scenario: Single 4003 does not trigger the guard
+#### Scenario: Single failure does not trigger the guard
 
-- **WHEN** the server wakes and exactly one `Session failed ... error 4003` line arrives
+- **WHEN** the server wakes and exactly one session failure arrives
 - **THEN** no recovery restart SHALL be requested
 
 #### Scenario: Completed join clears the guard
 
-- **WHEN** the server wakes, a completed join arrives, and later 4003 lines arrive
+- **WHEN** the server wakes, a completed join arrives, and later failure lines arrive
 - **THEN** no recovery restart SHALL be requested
 
 #### Scenario: Manual resume arms the guard
 
-- **WHEN** the operator resumes a paused server and two 4003 lines then arrive within 60 seconds
+- **WHEN** the operator resumes a paused server and two failure lines then arrive within 60 seconds
 - **THEN** one recovery restart SHALL be requested
 
 #### Scenario: Disable resume does not arm the guard
 
-- **WHEN** Auto Pause resumes the tree because the `disabled` marker appeared and 4003 lines arrive
+- **WHEN** Auto Pause resumes the tree because the `disabled` marker appeared and failure lines
+  arrive
 - **THEN** no recovery restart SHALL be requested
 
 #### Scenario: One restart per resume
 
-- **WHEN** a wake triggers two 4003 failures and the recovery restart is requested
+- **WHEN** a wake triggers two failures and the recovery restart is requested
 - **THEN** no second request SHALL be made for that resume
 
 #### Scenario: Failures before resume are ignored
 
-- **WHEN** two 4003 failures were logged before the pause, the server resumes, and no new failure
+- **WHEN** two failures were logged before the pause, the server resumes, and no new failure
   arrives
 - **THEN** no recovery restart SHALL be requested
 
 #### Scenario: Failures outside the window do not trigger
 
-- **WHEN** the server resumes and two 4003 failures arrive more than 60 seconds apart
+- **WHEN** the server resumes and two failures arrive more than 60 seconds apart
 - **THEN** no recovery restart SHALL be requested
 
 #### Scenario: Stream end clears the guard
 
-- **WHEN** the server resumes, its stdout stream ends, and 4003 lines remain in the tracker
+- **WHEN** the server resumes, its stdout stream ends, and failure lines remain in the tracker
 - **THEN** no recovery restart SHALL be requested
+
+### Requirement: Recovery Steam ID filter
+
+`AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS` SHALL default to empty. When non-empty, only session failures (see
+`Session failure evidence`) whose attributed Steam ID is listed SHALL count; a failure without an
+attributed Steam ID SHALL NOT count. An invalid entry SHALL be ignored with a warning naming the
+entry.
+
+#### Scenario: Steam ID filter ignores unlisted failures
+
+- **WHEN** `AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS` names one account and two failures arrive from another
+  account within 60 seconds
+- **THEN** no recovery restart SHALL be requested
+
+#### Scenario: Steam ID filter counts listed failures
+
+- **WHEN** `AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS` names an account and two failures arrive for that Steam
+  ID within 60 seconds
+- **THEN** one recovery restart SHALL be requested
+
+#### Scenario: Steam ID filter ignores unknown accounts
+
+- **WHEN** `AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS` is non-empty and a failure has no attributable Steam ID
+- **THEN** that failure SHALL NOT count toward the guard
+
+#### Scenario: Invalid filter entry is ignored
+
+- **WHEN** `AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS` contains an invalid entry
+- **THEN** a warning SHALL name the entry
+- **AND** any valid entry SHALL remain active
 
 ### Requirement: Manual pause
 

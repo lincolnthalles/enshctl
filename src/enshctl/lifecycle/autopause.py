@@ -482,13 +482,21 @@ class AutoPauseController:
         if snapshot.completed_join_generation > self._wake_guard_join_generation:
             self._disarm_wake_guard()
             return
-        recent = [failed_at for failed_at in snapshot.session_failure_times if failed_at >= armed_at]
+        recent = [
+            failure.failed_at
+            for failure in snapshot.session_failures
+            if failure.failed_at >= armed_at
+            and (
+                not self._settings.auto_pause_recovery_allowed_steam_ids
+                or failure.steam_id in self._settings.auto_pause_recovery_allowed_steam_ids
+            )
+        ]
         if len(recent) < SESSION_FAILURE_LIMIT:
             return
         if not any(later - earlier <= SESSION_FAILURE_WINDOW for earlier, later in pairwise(recent)):
             return
         self._disarm_wake_guard()
-        logger.warning("Auto Pause: requesting a recovery restart after repeated session errors (4003)")
+        logger.warning("Auto Pause: requesting a recovery restart after repeated session errors")
         self._state = STOPPING
         self._latch.set()
         self._write_status(force=True)

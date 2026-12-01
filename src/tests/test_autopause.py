@@ -168,8 +168,12 @@ def _settings() -> AppSettings:
     )
 
 
-def _tracker(driver: _Driver) -> PresenceTracker:
-    return PresenceTracker(clock=driver.clock)
+def _tracker(
+    driver: _Driver,
+    *,
+    recovery_allowed_steam_ids: tuple[str, ...] = (),
+) -> PresenceTracker:
+    return PresenceTracker(clock=driver.clock, recovery_allowed_steam_ids=frozenset(recovery_allowed_steam_ids))
 
 
 def _ready(tracker: PresenceTracker) -> None:
@@ -1010,8 +1014,8 @@ def test_wake_event_resumes_paused_tree(tmp_path: Path) -> None:
     assert control.is_paused() is False
 
 
-def test_repeated_4003_after_wake_requests_one_recovery_restart(tmp_path: Path) -> None:
-    # GIVEN a controller that pauses, wakes, and then sees two 4003 failures
+def test_repeated_session_failure_after_wake_requests_one_recovery_restart(tmp_path: Path) -> None:
+    # GIVEN a controller that pauses, wakes, and then sees two session failures
     driver = _Driver(stop_at=15)
     tracker = _tracker(driver)
     _ready(tracker)
@@ -1055,8 +1059,227 @@ def test_repeated_4003_after_wake_requests_one_recovery_restart(tmp_path: Path) 
     assert controller.state == "stopping"
 
 
-def test_single_4003_after_wake_does_not_restart(tmp_path: Path) -> None:
-    # GIVEN a controller that pauses, wakes, and then sees one 4003 failure
+def test_generic_session_failures_after_wake_request_one_recovery_restart(tmp_path: Path) -> None:
+    # GIVEN a controller that pauses, wakes, and then sees the observed mixed failure codes
+    driver = _Driver(stop_at=15)
+    tracker = _tracker(driver)
+    _ready(tracker)
+    _empty_session(tracker)
+    process = _Process()
+    wake = _Wake()
+    wake.event = WakeEvent("192.0.2.1", 40000, 10, "a2s")
+    control = ControlFiles(root=tmp_path, puid=0, pgid=0)
+    restarts: list[str] = []
+    injected = False
+
+    def _inject_after_resume() -> None:
+        nonlocal injected
+        if injected or process.resumed == 0:
+            return
+        injected = True
+        tracker.observe("Added peer 0(1) (steamid:76561190000000001)", now=driver.now)
+        tracker.observe("Session failed for peer 0(1) with error 1000", now=driver.now)
+        tracker.observe("Added peer 0(2) (steamid:76561190000000001)", now=driver.now)
+        tracker.observe("Begin auth session failed with peer 0(2) (error 2)", now=driver.now)
+
+    driver.on_wait = _inject_after_resume
+    controller = _controller(
+        tmp_path=tmp_path,
+        driver=driver,
+        tracker=tracker,
+        process=process,
+        control=control,
+        wake=wake,
+        request_recovery_restart=lambda: restarts.append("restart"),
+    )
+
+    # WHEN the controller runs
+    _run(controller, driver)
+
+    # THEN the two generic failures request one recovery restart
+    assert restarts == ["restart"]
+    assert process.suspended == 1
+    assert controller.state == "stopping"
+
+
+def test_recovery_steam_id_filter_ignores_unlisted_failures(tmp_path: Path) -> None:
+    # GIVEN a configured recovery filter and failures from other accounts
+    driver = _Driver(stop_at=15)
+    tracker = _tracker(driver)
+    _ready(tracker)
+    _empty_session(tracker)
+    process = _Process()
+    wake = _Wake()
+    wake.event = WakeEvent("192.0.2.1", 40000, 10, "a2s")
+    control = ControlFiles(root=tmp_path, puid=0, pgid=0)
+    restarts: list[str] = []
+    injected = False
+
+    def _inject_after_resume() -> None:
+        nonlocal injected
+        if injected or process.resumed == 0:
+            return
+        injected = True
+        tracker.observe("Added peer 0(1) (steamid:11111111111111111)", now=driver.now)
+        tracker.observe("Session failed for peer 0(1) with error 1000", now=driver.now)
+        tracker.observe("Added peer 0(2) (steamid:22222222222222222)", now=driver.now)
+        tracker.observe("Begin auth session failed with peer 0(2) (error 2)", now=driver.now)
+
+    driver.on_wait = _inject_after_resume
+    controller = _controller(
+        tmp_path=tmp_path,
+        driver=driver,
+        tracker=tracker,
+        process=process,
+        control=control,
+        wake=wake,
+        settings=replace(_settings(), auto_pause_recovery_allowed_steam_ids=("76561190000000001",)),
+        request_recovery_restart=lambda: restarts.append("restart"),
+    )
+
+    # WHEN the controller runs
+    _run(controller, driver)
+
+    # THEN the unlisted failures do not request a recovery restart
+    assert restarts == []
+    assert controller.state == "active"
+
+
+def test_recovery_steam_id_filter_accepts_listed_failures(tmp_path: Path) -> None:
+    # GIVEN a configured recovery filter and failures from that account
+    driver = _Driver(stop_at=15)
+    tracker = _tracker(driver)
+    _ready(tracker)
+    _empty_session(tracker)
+    process = _Process()
+    wake = _Wake()
+    wake.event = WakeEvent("192.0.2.1", 40000, 10, "a2s")
+    control = ControlFiles(root=tmp_path, puid=0, pgid=0)
+    restarts: list[str] = []
+    injected = False
+
+    def _inject_after_resume() -> None:
+        nonlocal injected
+        if injected or process.resumed == 0:
+            return
+        injected = True
+        tracker.observe("Added peer 0(1) (steamid:76561190000000001)", now=driver.now)
+        tracker.observe("Session failed for peer 0(1) with error 1000", now=driver.now)
+        tracker.observe("Added peer 0(2) (steamid:76561190000000001)", now=driver.now)
+        tracker.observe("Begin auth session failed with peer 0(2) (error 2)", now=driver.now)
+
+    driver.on_wait = _inject_after_resume
+    controller = _controller(
+        tmp_path=tmp_path,
+        driver=driver,
+        tracker=tracker,
+        process=process,
+        control=control,
+        wake=wake,
+        settings=replace(_settings(), auto_pause_recovery_allowed_steam_ids=("76561190000000001",)),
+        request_recovery_restart=lambda: restarts.append("restart"),
+    )
+
+    # WHEN the controller runs
+    _run(controller, driver)
+
+    # THEN the listed failures request one recovery restart
+    assert restarts == ["restart"]
+    assert controller.state == "stopping"
+
+
+def test_recovery_steam_id_filter_survives_unlisted_failures(tmp_path: Path) -> None:
+    # GIVEN a tracker filtered to one account and a noisy server
+    driver = _Driver(stop_at=15)
+    recovery_allowed_steam_ids = ("76561190000000001",)
+    tracker = _tracker(driver, recovery_allowed_steam_ids=recovery_allowed_steam_ids)
+    _ready(tracker)
+    _empty_session(tracker)
+    process = _Process()
+    wake = _Wake()
+    wake.event = WakeEvent("192.0.2.1", 40000, 10, "a2s")
+    control = ControlFiles(root=tmp_path, puid=0, pgid=0)
+    restarts: list[str] = []
+    injected = False
+
+    def _inject_after_resume() -> None:
+        nonlocal injected
+        if injected or process.resumed == 0:
+            return
+        injected = True
+        now = driver.now
+        tracker.observe(f"Added peer 0(1) (steamid:{recovery_allowed_steam_ids[0]})", now=now)
+        tracker.observe("Session failed for peer 0(1) with error 1000", now=now)
+        for index in range(2, 12):
+            tracker.observe(f"Added peer 0({index}) (steamid:76561190000000{index:03d})", now=now)
+            tracker.observe(f"Session failed for peer 0({index}) with error 1000", now=now)
+        tracker.observe(f"Added peer 0(12) (steamid:{recovery_allowed_steam_ids[0]})", now=now)
+        tracker.observe("Session failed for peer 0(12) with error 1000", now=now)
+
+    driver.on_wait = _inject_after_resume
+    controller = _controller(
+        tmp_path=tmp_path,
+        driver=driver,
+        tracker=tracker,
+        process=process,
+        control=control,
+        wake=wake,
+        settings=replace(_settings(), auto_pause_recovery_allowed_steam_ids=recovery_allowed_steam_ids),
+        request_recovery_restart=lambda: restarts.append("restart"),
+    )
+
+    # WHEN the controller runs
+    _run(controller, driver)
+
+    # THEN the listed pair survives the unlisted noise and requests one restart
+    assert restarts == ["restart"]
+    assert controller.state == "stopping"
+
+
+def test_recovery_steam_id_filter_ignores_unknown_accounts(tmp_path: Path) -> None:
+    # GIVEN a configured recovery filter and failures with no Steam ID attribution
+    driver = _Driver(stop_at=15)
+    recovery_allowed_steam_ids = ("76561190000000001",)
+    tracker = _tracker(driver, recovery_allowed_steam_ids=recovery_allowed_steam_ids)
+    _ready(tracker)
+    _empty_session(tracker)
+    process = _Process()
+    wake = _Wake()
+    wake.event = WakeEvent("192.0.2.1", 40000, 10, "a2s")
+    control = ControlFiles(root=tmp_path, puid=0, pgid=0)
+    restarts: list[str] = []
+    injected = False
+
+    def _inject_after_resume() -> None:
+        nonlocal injected
+        if injected or process.resumed == 0:
+            return
+        injected = True
+        tracker.observe("Session failed for peer 0(7) with error 1000", now=driver.now)
+        tracker.observe("Begin auth session failed with peer 0(8) (error 2)", now=driver.now)
+
+    driver.on_wait = _inject_after_resume
+    controller = _controller(
+        tmp_path=tmp_path,
+        driver=driver,
+        tracker=tracker,
+        process=process,
+        control=control,
+        wake=wake,
+        settings=replace(_settings(), auto_pause_recovery_allowed_steam_ids=recovery_allowed_steam_ids),
+        request_recovery_restart=lambda: restarts.append("restart"),
+    )
+
+    # WHEN the controller runs
+    _run(controller, driver)
+
+    # THEN the unattributed failures do not request a recovery restart
+    assert restarts == []
+    assert controller.state == "active"
+
+
+def test_single_session_failure_after_wake_does_not_restart(tmp_path: Path) -> None:
+    # GIVEN a controller that pauses, wakes, and then sees one session failure
     driver = _Driver(stop_at=15)
     tracker = _tracker(driver)
     _ready(tracker)
@@ -1095,7 +1318,7 @@ def test_single_4003_after_wake_does_not_restart(tmp_path: Path) -> None:
     assert controller.state == "active"
 
 
-def test_completed_join_after_wake_disarms_the_4003_guard(tmp_path: Path) -> None:
+def test_completed_join_after_wake_disarms_the_session_failure_guard(tmp_path: Path) -> None:
     # GIVEN a controller that pauses, wakes, sees a completed join, and then two failures
     driver = _Driver(stop_at=15)
     tracker = _tracker(driver)
@@ -1136,7 +1359,7 @@ def test_completed_join_after_wake_disarms_the_4003_guard(tmp_path: Path) -> Non
     assert controller.state == "active"
 
 
-def test_manual_resume_arms_the_4003_guard(
+def test_manual_resume_arms_the_session_failure_guard(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1165,16 +1388,17 @@ def test_manual_resume_arms_the_4003_guard(
         request_recovery_restart=lambda: restarts.append("restart"),
     )
 
-    # WHEN the operator resumes and two 4003 lines arrive
+    # WHEN the operator resumes and two session failure lines arrive
     with caplog.at_level("WARNING", logger="enshctl.lifecycle.autopause"):
         _run(controller, driver)
 
     # THEN the guard requests one recovery restart and names the evidence
     assert restarts == ["restart"]
-    assert "Auto Pause: requesting a recovery restart after repeated session errors (4003)" in caplog.text
+    assert "Auto Pause: requesting a recovery restart after repeated session errors" in caplog.text
+    assert "(4003)" not in caplog.text
 
 
-def test_disable_resume_does_not_arm_the_4003_guard(tmp_path: Path) -> None:
+def test_disable_resume_does_not_arm_the_session_failure_guard(tmp_path: Path) -> None:
     # GIVEN an automatically paused server that is disabled
     driver = _Driver(stop_at=20)
     tracker = _tracker(driver)
@@ -1205,7 +1429,7 @@ def test_disable_resume_does_not_arm_the_4003_guard(tmp_path: Path) -> None:
         request_recovery_restart=lambda: restarts.append("restart"),
     )
 
-    # WHEN the disabled marker resumes the tree and 4003 lines arrive
+    # WHEN the disabled marker resumes the tree and session failure lines arrive
     _run(controller, driver)
 
     # THEN the guard was not armed
@@ -1213,7 +1437,7 @@ def test_disable_resume_does_not_arm_the_4003_guard(tmp_path: Path) -> None:
     assert controller.state == "disabled"
 
 
-def test_stream_end_while_active_disarms_the_4003_guard(tmp_path: Path) -> None:
+def test_stream_end_while_active_disarms_the_session_failure_guard(tmp_path: Path) -> None:
     # GIVEN a manually paused server that resumes and then loses its stream
     driver = _Driver(stop_at=30)
     tracker = _tracker(driver)
@@ -1243,7 +1467,7 @@ def test_stream_end_while_active_disarms_the_4003_guard(tmp_path: Path) -> None:
         request_recovery_restart=lambda: restarts.append("restart"),
     )
 
-    # WHEN the stream ends after resume and 4003 lines arrive
+    # WHEN the stream ends after resume and session failure lines arrive
     _run(controller, driver)
 
     # THEN the guard is disarmed
@@ -1251,7 +1475,7 @@ def test_stream_end_while_active_disarms_the_4003_guard(tmp_path: Path) -> None:
     assert controller.state == "active"
 
 
-def test_4003_failures_outside_the_window_do_not_restart(tmp_path: Path) -> None:
+def test_session_failures_outside_the_window_do_not_restart(tmp_path: Path) -> None:
     # GIVEN a manually paused server that resumes
     driver = _Driver(stop_at=80)
     tracker = _tracker(driver)
@@ -1288,7 +1512,7 @@ def test_4003_failures_outside_the_window_do_not_restart(tmp_path: Path) -> None
         request_recovery_restart=lambda: restarts.append("restart"),
     )
 
-    # WHEN the two 4003 failures are more than 60 seconds apart
+    # WHEN the two session failures are more than 60 seconds apart
     _run(controller, driver)
 
     # THEN no recovery restart is requested
@@ -1296,7 +1520,7 @@ def test_4003_failures_outside_the_window_do_not_restart(tmp_path: Path) -> None
     assert injected_late is True
 
 
-def test_4003_window_uses_failure_spacing_not_evaluation_time(tmp_path: Path) -> None:
+def test_session_failure_window_uses_failure_spacing_not_evaluation_time(tmp_path: Path) -> None:
     # GIVEN two failures 59 seconds apart that are evaluated 61 seconds after the first
     driver = _Driver(stop_at=100)
     tracker = _tracker(driver)
@@ -1331,8 +1555,8 @@ def test_4003_window_uses_failure_spacing_not_evaluation_time(tmp_path: Path) ->
     assert restarts == ["restart"]
 
 
-def test_4003_failures_before_resume_do_not_restart(tmp_path: Path) -> None:
-    # GIVEN two 4003 failures recorded before the pause
+def test_session_failures_before_resume_do_not_restart(tmp_path: Path) -> None:
+    # GIVEN two session failures recorded before the pause
     driver = _Driver(stop_at=20)
     tracker = _tracker(driver)
     _ready(tracker)
@@ -1362,7 +1586,7 @@ def test_4003_failures_before_resume_do_not_restart(tmp_path: Path) -> None:
     assert restarts == []
 
 
-def test_shutdown_resume_disarms_the_4003_guard(tmp_path: Path) -> None:
+def test_shutdown_resume_disarms_the_session_failure_guard(tmp_path: Path) -> None:
     # GIVEN a manually paused server that resumes and then shuts down
     driver = _Driver(stop_at=30)
     tracker = _tracker(driver)
@@ -1389,15 +1613,15 @@ def test_shutdown_resume_disarms_the_4003_guard(tmp_path: Path) -> None:
     )
     driver.on_wait = _pause_then_resume(driver, control, process, _shutdown_after_resume)
 
-    # WHEN shutdown resumes the tree and 4003 lines arrive
+    # WHEN shutdown resumes the tree and session failure lines arrive
     _run(controller, driver)
 
     # THEN the guard is disarmed
     assert restarts == []
 
 
-def test_4003_during_resume_requests_restart(tmp_path: Path) -> None:
-    # GIVEN a paused server whose resume window receives two 4003 failures
+def test_session_failure_during_resume_requests_restart(tmp_path: Path) -> None:
+    # GIVEN a paused server whose resume window receives two session failures
     driver = _Driver(stop_at=15)
     tracker = _tracker(driver)
     _ready(tracker)
@@ -1429,7 +1653,7 @@ def test_4003_during_resume_requests_restart(tmp_path: Path) -> None:
     assert restarts == ["restart"]
 
 
-def test_completed_join_during_resume_disarms_the_4003_guard(tmp_path: Path) -> None:
+def test_completed_join_during_resume_disarms_the_session_failure_guard(tmp_path: Path) -> None:
     # GIVEN a paused server whose resume window receives a completed join
     driver = _Driver(stop_at=15)
     tracker = _tracker(driver)

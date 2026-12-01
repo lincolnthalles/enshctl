@@ -20,6 +20,8 @@ UNNAMED_HANDLE_GRACE = 5 * 60.0
 PENDING_JOIN_WINDOW = 60.0
 SESSION_BLOCK_TIMEOUT = 90.0
 
+_NO_STEAM_ID_FILTER: frozenset[str] = frozenset()
+
 _HANDLE_PATTERN = r"\d+\(\d+\)"
 _LOG_PREFIX = re.compile(r"^(?:\[[^\]]+\]\s+){0,2}(?P<message>.*)$")
 _REMOTE_PLAYER_ADDED = re.compile(rf"Remote player added\. Player handle: (?P<handle>{_HANDLE_PATTERN})")
@@ -28,7 +30,12 @@ _PLAYER_NAME = re.compile(r"Player '(?P<name>.*)' logged in with Permissions:")
 _PLAYER_REMOVED = re.compile(rf"Player removed\. Player handle: (?P<handle>{_HANDLE_PATTERN})")
 _REMOVE_ENTITY = re.compile(r"Remove Entity for Player '(?P<name>.*)'")
 _SESSION_ACCEPTED = re.compile(r"Session accepted with peer \(steamid:\d+\)")
-_SESSION_FAILED = re.compile(r"Session failed for peer \S+ with error 4003")
+_SESSION_FAILED = re.compile(r"Session failed for peer (?P<peer>\S+) with error \d+")
+_AUTH_SESSION_FAILED = re.compile(r"Begin auth session failed with peer (?P<peer>\S+) \(error \d+\)")
+_PEER_ADDED = re.compile(rf"Added peer (?P<handle>{_HANDLE_PATTERN}) \(steamid:(?P<steam_id>\d+)\)")
+_PEER_DISCONNECTED = re.compile(rf"Disconnecting peer (?P<handle>{_HANDLE_PATTERN})")
+_PEER_REMOVED = re.compile(rf"Removed peer (?P<handle>{_HANDLE_PATTERN})")
+_STEAM_ID_PEER = re.compile(r"\(steamid:(?P<steam_id>\d+)\)")
 _AUTHENTICATED = re.compile(r"Client '\d+' authenticated by steam")
 _RUN_MARKER = re.compile(r"Switching state from LoadEcsScene to Run(?:\s+after\s+[\d.]+\s*ms)?")
 _SESSION_BLOCK_START = re.compile(r"-{3,}\s+Session\s+-{3,}")
@@ -52,6 +59,12 @@ class Player:
 
 
 @dataclass(frozen=True)
+class SessionFailure:
+    failed_at: float
+    steam_id: str | None = None
+
+
+@dataclass(frozen=True)
 class PresenceSnapshot:
     players: tuple[Player, ...]
     pending_join_until: float | None = None
@@ -63,7 +76,7 @@ class PresenceSnapshot:
     session_malformed: bool = False
     degraded: bool = False
     activity_generation: int = 0
-    session_failure_times: tuple[float, ...] = ()
+    session_failures: tuple[SessionFailure, ...] = ()
     completed_join_generation: int = 0
 
     @property
@@ -278,8 +291,14 @@ class _Entry:
 class PresenceTracker:
     """Thread-safe connected-player set and pause evidence from one stdout stream."""
 
-    def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] | None = None,
+        recovery_allowed_steam_ids: frozenset[str] = _NO_STEAM_ID_FILTER,
+    ) -> None:
         self._clock = clock or monotonic
+        self._recovery_allowed_steam_ids = recovery_allowed_steam_ids
         self._lock = threading.Lock()
         self._players: dict[str, _Entry] = {}
         self._pending_names: deque[str] = deque()
@@ -292,7 +311,8 @@ class PresenceTracker:
         self._last_activity_at: float | None = None
         self._activity_generation = 0
         self._completed_join_generation = 0
-        self._session_failure_times: deque[float] = deque(maxlen=8)
+        self._session_failures: deque[SessionFailure] = deque(maxlen=8)
+        self._peer_steam_ids: dict[str, str] = {}
         self._session_machines: frozenset[int] | None = None
         self._session_complete_at: float | None = None
         self._session_malformed = False
@@ -337,7 +357,7 @@ class PresenceTracker:
                 session_malformed=self._session_malformed,
                 degraded=self._degraded,
                 activity_generation=self._activity_generation,
-                session_failure_times=tuple(self._session_failure_times),
+                session_failures=tuple(self._session_failures),
                 completed_join_generation=self._completed_join_generation,
             )
 
@@ -359,7 +379,8 @@ class PresenceTracker:
             self._session_indices.clear()
             self._session_open_malformed = False
             self._session_overdue_warned = False
-            self._session_failure_times.clear()
+            self._session_failures.clear()
+            self._peer_steam_ids.clear()
             # The completed-join generation stays monotonic so an armed guard still sees later joins.
             self._last_activity_at = timestamp
 
@@ -381,13 +402,23 @@ class PresenceTracker:
             if _SESSION_MACHINE_PREFIX.match(message):
                 self._session_open_malformed = True
                 return []
-        if _SESSION_FAILED.fullmatch(message):
-            self._session_failure_times.append(now)
+        session_failure = _SESSION_FAILED.fullmatch(message) or _AUTH_SESSION_FAILED.fullmatch(message)
+        if session_failure is not None:
+            self._record_session_failure(session_failure["peer"], now)
             return []
         if _SESSION_ACCEPTED.fullmatch(message) or _AUTHENTICATED.fullmatch(message):
             self._touch(now)
             self._pending_join_until = now + PENDING_JOIN_WINDOW
             self._pending_join_expired_at = None
+            return []
+        if match := _PEER_ADDED.fullmatch(message):
+            self._remember_peer(match["handle"], match["steam_id"])
+            return []
+        if match := _PEER_DISCONNECTED.fullmatch(message):
+            self._peer_steam_ids.pop(match["handle"], None)
+            return []
+        if match := _PEER_REMOVED.fullmatch(message):
+            self._peer_steam_ids.pop(match["handle"], None)
             return []
         if match := _REMOTE_PLAYER_ADDED.fullmatch(message):
             self._touch(now)
@@ -413,6 +444,19 @@ class PresenceTracker:
     def _touch(self, now: float) -> None:
         self._last_activity_at = now
         self._activity_generation += 1
+
+    def _record_session_failure(self, peer: str, now: float) -> None:
+        steam_id_match = _STEAM_ID_PEER.fullmatch(peer)
+        steam_id = steam_id_match["steam_id"] if steam_id_match is not None else self._peer_steam_ids.get(peer)
+        if self._recovery_allowed_steam_ids and (steam_id is None or steam_id not in self._recovery_allowed_steam_ids):
+            return
+        self._session_failures.append(SessionFailure(now, steam_id))
+
+    def _remember_peer(self, handle: str, steam_id: str) -> None:
+        self._peer_steam_ids.pop(handle, None)
+        if len(self._peer_steam_ids) >= MAX_HANDLES:
+            self._peer_steam_ids.pop(next(iter(self._peer_steam_ids)))
+        self._peer_steam_ids[handle] = steam_id
 
     def _clear_pending_join(self) -> None:
         self._pending_join_until = None
@@ -489,6 +533,7 @@ class PresenceTracker:
         return [PresenceWarning(f"Remove Entity for unknown player {name!r}")]
 
     def _remove_handle(self, handle: str) -> list[PresenceEvent]:
+        self._peer_steam_ids.pop(handle, None)
         entry = self._players.pop(handle, None)
         if entry is None:
             return [PresenceWarning(f"Player removed for unknown handle {handle}")]

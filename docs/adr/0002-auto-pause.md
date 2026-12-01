@@ -22,8 +22,9 @@ resident memory and a Steam reconnect after resume.
   bypassing the filter.
 - **A2S player count as truth**: DLL mods can report zero while a player is in-world. A2S is an
   advisory positive-only veto; the log tracker and Session machine table remain authoritative.
-- **Restart on one 4003**: a single session failure can be a wrong group password or a transient
-  client error. The guard waits for two failures within 60 seconds and disarms on a completed join.
+- **Restart on one failure**: a single session or auth failure can be a wrong group password or a
+  transient client error. The guard waits for two failures within 60 seconds and disarms on a
+  completed join. An optional Steam ID filter keeps wrong-password noise from other players out.
 - **Backup before recovery restart**: a wake failure is not a crash, and a cold backup would delay
   the player. The recovery restart stops cleanly and relaunches without a backup.
 - **Container sleep or hibernate**: does not preserve the running Wine state and does not match the
@@ -42,8 +43,9 @@ resident memory and a Steam reconnect after resume.
   port. A configured wake deny list requires `AF_PACKET`, so without it Auto Pause keeps the server
   running instead of pausing without the filter.
 - Denied wake packets are ignored for the pause decision but are not dropped from the kernel queue.
-- A wake or operator resume may leave the server rejecting joins with error 4003. Two failures
-  within 60 seconds request one in-process recovery restart for that resume, with no backup and no
-  new status field.
+- A wake or operator resume may leave the server rejecting joins with repeated session or auth
+  failures. Two failures within 60 seconds request one in-process recovery restart for that resume,
+  with no backup and no new status field. `AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS` can restrict the guard to
+  specific accounts.
 - Shutdown must `SIGCONT` every stopped process before `SIGINT`, including when the wrapper or game
   already exited.

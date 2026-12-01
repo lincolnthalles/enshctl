@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _WAKE_DENY_SOURCES_ENV = "AUTO_PAUSE_WAKE_DENY_SOURCES"
+_RECOVERY_ALLOWED_STEAM_IDS_ENV = "AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS"
 
 type IpNetwork = IPv4Network | IPv6Network
 
@@ -68,6 +69,19 @@ def _parse_unstripped(raw: str, _default: object) -> str:
 
 def _parse_csv(raw: str, _default: object) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+def _parse_steam_ids(raw: str, _default: object) -> tuple[str, ...]:
+    steam_ids: list[str] = []
+    for item in raw.split(","):
+        entry = item.strip()
+        if not entry:
+            continue
+        if not (entry.isascii() and entry.isdigit() and len(entry) == 17):
+            logger.warning("Ignoring invalid %s entry %r", _RECOVERY_ALLOWED_STEAM_IDS_ENV, entry)
+            continue
+        steam_ids.append(entry)
+    return tuple(steam_ids)
 
 
 @dataclass(frozen=True)
@@ -169,6 +183,11 @@ class AppSettings:
     auto_pause_wake_deny_sources: WakeDenyList = field(
         default=_DEFAULT_WAKE_DENY_LIST,
         metadata={"env_key": _WAKE_DENY_SOURCES_ENV, "parse": _parse_networks},
+    )
+    auto_pause_recovery_allowed_steam_ids: tuple[str, ...] = _env_field(
+        (),
+        _RECOVERY_ALLOWED_STEAM_IDS_ENV,
+        _parse_steam_ids,
     )
 
     # Auto Restart

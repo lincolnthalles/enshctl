@@ -81,6 +81,7 @@ def test_app_settings_defaults_are_documented_values() -> None:
         auto_pause_enabled=False,
         auto_pause_idle_timeout=300,
         auto_pause_wake_deny_sources=WakeDenyList(),
+        auto_pause_recovery_allowed_steam_ids=(),
         auto_restart_enabled=False,
         auto_restart_cron="",
         auto_restart_max_delay=3600,
@@ -142,6 +143,7 @@ def test_load_settings_parses_every_declared_key() -> None:
         "AUTO_PAUSE_ENABLED": "true",
         "AUTO_PAUSE_IDLE_TIMEOUT": "45",
         "AUTO_PAUSE_WAKE_DENY_SOURCES": " 192.0.2.1, 198.51.100.0/24, bad, 2001:db8::/32 ",
+        "AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS": " 76561190000000001, 76561190000000002 ",
         "AUTO_RESTART_ENABLED": "true",
         "AUTO_RESTART_CRON": " 0 9 * * * ",
         "AUTO_RESTART_MAX_DELAY": "900",
@@ -212,6 +214,7 @@ def test_load_settings_parses_every_declared_key() -> None:
                 IPv6Network("2001:db8::/32"),
             ),
         ),
+        auto_pause_recovery_allowed_steam_ids=("76561190000000001", "76561190000000002"),
         auto_restart_enabled=True,
         auto_restart_cron="0 9 * * *",
         auto_restart_max_delay=900,
@@ -261,6 +264,31 @@ def test_load_settings_marks_a_configured_all_invalid_wake_deny_list(
     assert "192.0.2.1/24" in caplog.text
 
 
+def test_load_settings_ignores_invalid_recovery_allowed_steam_ids(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # GIVEN a recovery filter with one valid and two invalid entries
+    with caplog.at_level("WARNING", logger="enshctl.settings"):
+        settings = load_settings({"AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS": "76561190000000001, not-an-id, 123"})
+
+    # THEN the valid entry remains and each invalid entry is named
+    assert settings.auto_pause_recovery_allowed_steam_ids == ("76561190000000001",)
+    assert "not-an-id" in caplog.text
+    assert "'123'" in caplog.text
+
+
+def test_load_settings_drops_all_invalid_recovery_allowed_steam_ids(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # GIVEN a recovery filter with no valid entry
+    with caplog.at_level("WARNING", logger="enshctl.settings"):
+        settings = load_settings({"AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS": "bad"})
+
+    # THEN the filter falls back to counting all failures and names the entry
+    assert settings.auto_pause_recovery_allowed_steam_ids == ()
+    assert "bad" in caplog.text
+
+
 def test_load_settings_preserves_invalid_and_empty_fallbacks() -> None:
     # GIVEN malformed and empty values at the environment boundary
     source = {
@@ -275,6 +303,7 @@ def test_load_settings_preserves_invalid_and_empty_fallbacks() -> None:
         "PLAYER_POLL_INTERVAL": "-30",
         "AUTO_PAUSE_ENABLED": "maybe",
         "AUTO_PAUSE_IDLE_TIMEOUT": "-30",
+        "AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS": " , ",
         "AUTO_RESTART_ENABLED": "maybe",
         "AUTO_RESTART_CRON": "",
         "AUTO_RESTART_MAX_DELAY": "-30",
