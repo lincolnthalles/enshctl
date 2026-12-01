@@ -9,7 +9,7 @@
 Docker container for the Enshrouded Dedicated Server with version pinning, mod injection, automated backups, auto-update, auto-pause, auto-rollback and ntsync support.
 
 > [!TIP]
-> Images are published on [ghcr.io](https://github.com/lincolnthalles/enshrouded-container/pkgs/container/enshrouded-container).
+> Images are published on [ghcr.io](https://github.com/lincolnthalles/enshrouded-container/pkgs/container/enshrouded-container) (primary) and mirrored on [Docker Hub](https://hub.docker.com/r/lincolnthalles/enshrouded-container).
 
 ## Requirements
 
