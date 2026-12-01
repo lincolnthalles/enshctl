@@ -243,7 +243,9 @@ class ServerLifecycle:
             self._pid_written = True
             if self._request is not None:
                 return self._finish(process_handle)
-            self._presence = PresenceTracker()
+            self._presence = PresenceTracker(
+                recovery_allowed_steam_ids=frozenset(self._settings.auto_pause_recovery_allowed_steam_ids),
+            )
             self._reporter = PlayerReporter(self._presence, self._settings, pause_gate=self._pause_gate)
             self._reporter_thread = self._reporter.start(self._stop_event)
             self._stream_thread = self._process_control.stream(process_handle, on_line=self._reporter.observe)

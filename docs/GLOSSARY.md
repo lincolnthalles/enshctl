@@ -214,8 +214,12 @@ _Avoid_: Timeout, Deadline
 
 **Recovery restart**:
 An in-process server relaunch after a wake or operator resume leaves the server rejecting joins
-with repeated 4003 session failures.
+with repeated session or auth failures.
 _Avoid_: Crash restart
+
+**Recovery Steam ID filter**:
+The optional list of SteamID64 accounts whose session failures may request a recovery restart.
+_Avoid_: Whitelist, allowlist
 
 **Wake traffic**:
 Inbound UDP traffic to the query port that resumes a paused server.

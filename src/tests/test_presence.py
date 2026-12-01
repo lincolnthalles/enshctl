@@ -19,6 +19,7 @@ from enshctl.presence import (
     PresenceTracker,
     PresenceVerdict,
     PresenceWarning,
+    SessionFailure,
     VetoCategory,
 )
 
@@ -536,27 +537,93 @@ def test_pending_join_expires_without_policy_warning() -> None:
     assert tracker.snapshot().pending_join_until is None
 
 
-def test_session_failure_4003_is_recorded() -> None:
-    # GIVEN a tracker observing two failed sessions
+def test_session_failures_record_any_error_code() -> None:
+    # GIVEN a tracker observing two failures with different error codes
     tracker = PresenceTracker()
 
     # WHEN both failures arrive
-    tracker.observe(_SESSION_FAILED.format(handle="0(7)"), now=10)
-    tracker.observe(_SESSION_FAILED.format(handle="0(7)"), now=20)
+    tracker.observe("Session failed for peer 0(7) with error 4003", now=10)
+    tracker.observe("Session failed for peer 0(7) with error 1000", now=20)
 
     # THEN their timestamps are retained for the Auto Pause guard
-    assert tracker.snapshot().session_failure_times == (10, 20)
+    assert tracker.snapshot().session_failures == (SessionFailure(10), SessionFailure(20))
 
 
-def test_session_failure_accepts_any_peer_shape() -> None:
+def test_session_failure_records_an_inline_peer_steam_id() -> None:
     # GIVEN a failure whose peer is rendered as a Steam ID rather than a handle
     tracker = PresenceTracker()
 
     # WHEN the line arrives
     tracker.observe("Session failed for peer (steamid:123) with error 4003", now=10)
 
-    # THEN it is still recorded as 4003 evidence
-    assert tracker.snapshot().session_failure_times == (10,)
+    # THEN the failure carries the Steam ID
+    assert tracker.snapshot().session_failures == (SessionFailure(10, "123"),)
+
+
+def test_begin_auth_session_failure_uses_the_added_peer_steam_id() -> None:
+    # GIVEN a peer added with a Steam ID
+    tracker = PresenceTracker()
+    tracker.observe("Added peer 0(2) (steamid:76561190000000001)", now=1)
+
+    # WHEN that peer's auth session fails
+    tracker.observe("Begin auth session failed with peer 0(2) (error 2)", now=2)
+
+    # THEN the failure carries the mapped Steam ID
+    assert tracker.snapshot().session_failures == (SessionFailure(2, "76561190000000001"),)
+
+
+def test_recovery_steam_id_filter_records_only_listed_steam_ids() -> None:
+    # GIVEN a tracker filtered to one Steam ID
+    tracker = PresenceTracker(recovery_allowed_steam_ids=frozenset({"76561190000000001"}))
+    tracker.observe("Added peer 0(1) (steamid:76561190000000001)", now=1)
+    tracker.observe("Added peer 0(2) (steamid:76561190000000002)", now=2)
+
+    # WHEN the listed and unlisted peers fail
+    tracker.observe("Session failed for peer 0(1) with error 1000", now=3)
+    tracker.observe("Session failed for peer 0(2) with error 1000", now=4)
+
+    # THEN only the listed failure is recorded
+    assert tracker.snapshot().session_failures == (SessionFailure(3, "76561190000000001"),)
+
+
+def test_disconnect_discards_the_steam_id_attribution() -> None:
+    # GIVEN a peer added with a Steam ID
+    tracker = PresenceTracker()
+    tracker.observe("Added peer 0(1) (steamid:76561190000000001)", now=1)
+
+    # WHEN the peer disconnects and a later failure arrives for the same handle
+    tracker.observe("Disconnecting peer 0(1)", now=2)
+    tracker.observe("Session failed for peer 0(1) with error 1000", now=3)
+
+    # THEN the failure carries no Steam ID
+    assert tracker.snapshot().session_failures == (SessionFailure(3),)
+
+
+def test_peer_removal_discards_the_steam_id_attribution() -> None:
+    # GIVEN a peer added with a Steam ID
+    tracker = PresenceTracker()
+    tracker.observe("Added peer 0(1) (steamid:76561190000000001)", now=1)
+
+    # WHEN the peer is removed and a later failure arrives for the same handle
+    tracker.observe("Removed peer 0(1)", now=2)
+    tracker.observe("Session failed for peer 0(1) with error 1000", now=3)
+
+    # THEN the failure carries no Steam ID
+    assert tracker.snapshot().session_failures == (SessionFailure(3),)
+
+
+def test_player_removal_discards_the_steam_id_attribution() -> None:
+    # GIVEN a peer added with a Steam ID and tracked as a player
+    tracker = PresenceTracker()
+    tracker.observe("Added peer 0(1) (steamid:76561190000000001)", now=1)
+    tracker.observe("Remote player added. Player handle: 0(1)", now=2)
+
+    # WHEN the player is removed and a later failure arrives for the same handle
+    tracker.observe("Player removed. Player handle: 0(1)", now=3)
+    tracker.observe("Session failed for peer 0(1) with error 1000", now=4)
+
+    # THEN the failure carries no Steam ID
+    assert tracker.snapshot().session_failures == (SessionFailure(4),)
 
 
 def test_completed_join_generation_tracks_add_machine_and_name() -> None:
@@ -585,15 +652,15 @@ def test_unpaired_player_name_advances_join_generation() -> None:
     assert tracker.snapshot().completed_join_generation == 1
 
 
-def test_non_4003_session_failure_is_ignored() -> None:
-    # GIVEN a session failure with a different error code
+def test_session_failure_for_unknown_peer_has_no_steam_id() -> None:
+    # GIVEN a failure whose peer handle was never added with a Steam ID
     tracker = PresenceTracker()
 
     # WHEN the line arrives
-    tracker.observe(_SESSION_FAILED.replace("4003", "4002").format(handle="0(7)"), now=10)
+    tracker.observe("Session failed for peer 0(7) with error 1000", now=10)
 
-    # THEN it is not recorded as 4003 evidence
-    assert tracker.snapshot().session_failure_times == ()
+    # THEN the failure is recorded without a Steam ID
+    assert tracker.snapshot().session_failures == (SessionFailure(10),)
 
 
 def test_reset_clears_session_failures_without_rewinding_join_generation() -> None:
@@ -607,7 +674,7 @@ def test_reset_clears_session_failures_without_rewinding_join_generation() -> No
 
     # THEN failures clear while the join generation stays monotonic
     snapshot = tracker.snapshot()
-    assert snapshot.session_failure_times == ()
+    assert snapshot.session_failures == ()
     assert snapshot.completed_join_generation == 1
 
 

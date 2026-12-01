@@ -235,11 +235,12 @@ are connected. It resumes automatically on client traffic.
 > The server will awaken during this event and reconnect to Steam.
 > Inform the players to wait a minute and try joining again when facing that error.
 
-| Variable                       | Default | Description                                                                                                                                     |
-| ------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AUTO_PAUSE_ENABLED`           | `false` | Opt in to automatic pause. Manual control needs the controller enabled.                                                                         |
-| `AUTO_PAUSE_IDLE_TIMEOUT`      | `300`   | Seconds without players before pausing; `0` disables automatic pauses.                                                                          |
-| `AUTO_PAUSE_WAKE_DENY_SOURCES` | empty   | Comma-separated IPv4/IPv6 addresses or CIDR blocks that must not wake the server. Requires packet capture; otherwise Auto Pause will not pause. |
+| Variable                                | Default | Description                                                                                                                                                   |
+| --------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AUTO_PAUSE_ENABLED`                    | `false` | Opt in to automatic pause. Manual control needs the controller enabled.                                                                                       |
+| `AUTO_PAUSE_IDLE_TIMEOUT`               | `300`   | Seconds without players before pausing; `0` disables automatic pauses.                                                                                        |
+| `AUTO_PAUSE_WAKE_DENY_SOURCES`          | empty   | Comma-separated IPv4/IPv6 addresses or CIDR blocks that must not wake the server. Requires packet capture; otherwise Auto Pause will not pause.               |
+| `AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS` | empty   | Comma-separated SteamID64 values; invalid entries are ignored with a warning. When set, only session failures from these accounts request a recovery restart. |
 
 <details>
 <summary>CLI and feature internals</summary>
@@ -271,9 +272,12 @@ Pause keeps the server running instead of pausing unfiltered. A non-empty value 
 also keeps the server running rather than silently disabling the filter. Source addresses can be
 spoofed; this is a wake filter, not access control.
 
-If a wake or an operator resume leaves the server rejecting joins with error 4003, Auto Pause waits
-for two failures within 60 seconds and then requests one in-process recovery restart for that
-resume. A completed join clears the guard.
+If a wake or an operator resume leaves the server rejecting joins with repeated session or auth
+failures, Auto Pause waits for two failures within 60 seconds and then requests one in-process
+recovery restart for that resume. A completed join clears the guard. Set
+`AUTO_PAUSE_RECOVERY_ALLOWED_STEAM_IDS` to a comma-separated list of SteamID64 values to count failures
+only from those accounts, which prevents a wrong-password attempt by another player from triggering
+a restart on a busy server.
 
 While Auto Pause is preparing to pause or has the server paused, scheduled live backups, resource
 polling, and periodic roster summaries are suspended. A pause attempt is refused while non-essential
