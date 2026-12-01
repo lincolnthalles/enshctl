@@ -79,6 +79,7 @@ docstring-quotes = "double"
     "TC003", # BackupInfo is a runtime dataclass: Path must stay a runtime import.
 ]
 "src/enshctl/backup/format.py" = [
+    "TC001", # BackupFormat.compress annotations are introspected, so BackupExcludes must stay a runtime import.
     "TC003", # BackupFormat.compress annotations are introspected, so Path must stay a runtime import.
 ]
 "test_*.py" = [
