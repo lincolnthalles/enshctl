@@ -9,12 +9,22 @@
 name: "Audit (Dependencies)"
 on: [pull_request]
 
+concurrency:
+  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+# Least privilege: the review only parses PR manifests, it executes no PR code.
 permissions:
   contents: read
 
 jobs:
   dependency-review:
+    name: dependency-review
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # Only reads the tree to diff dependency manifests
+
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3

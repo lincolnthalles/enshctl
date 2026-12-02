@@ -1,19 +1,13 @@
 name: Audit (CodeQL)
 
+# No `paths:` filters on purpose: a filter lets a pull request skip this
+# check entirely by touching only unlisted files, which defeats making it a
+# required check.
 on:
   merge_group:
   pull_request:
-    paths:
-      - "**/workflows/*.yml"
-      - "**/uv.lock"
-      - "**/pyproject.toml"
-      - "**/*.py"
   push:
-    paths:
-      - "**/workflows/*.yml"
-      - "**/uv.lock"
-      - "**/pyproject.toml"
-      - "**/*.py"
+    branches: ["main"]
     tags-ignore: ["*"]
   schedule:
     - cron: "0 9 */15 * *" # 9 AM, every 15 days
@@ -30,10 +24,11 @@ jobs:
   analyze:
     name: Analyze with CodeQL
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
-      actions: read
-      contents: read
-      security-events: write
+      actions: read # CodeQL reads workflow metadata for the actions language
+      contents: read # PR source is only read; analyzed, never built or executed
+      security-events: write # CodeQL uploads SARIF results to code scanning
 
     strategy:
       fail-fast: false
@@ -53,13 +48,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # build-mode none: CodeQL must never run PR-controlled build code
+      # (the removed Autobuild step) while holding security-events: write.
+      # Both matrix languages are interpreted and need no build.
       - name: Initialize CodeQL
         uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
         with:
+          build-mode: none
           languages: "${{matrix.language}}"
-
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1

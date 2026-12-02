@@ -1,28 +1,21 @@
 name: CI
 
+# No `paths:` filters on purpose: a filter lets a pull request skip this
+# check entirely by touching only unlisted files (Dockerfile, vendor/,
+# deploy/, .github/), which defeats making "Validate" a required check.
 on:
   merge_group:
   pull_request:
-    paths:
-      - "**/workflows/*.yml"
-      - "**/uv.lock"
-      - "**/pyproject.toml"
-      - "**/*.py"
-      - "justfile"
   push:
     branches: ["main"]
-    paths:
-      - "**/workflows/*.yml"
-      - "**/uv.lock"
-      - "**/pyproject.toml"
-      - "**/*.py"
-      - "justfile"
   workflow_dispatch:
 
 concurrency:
   cancel-in-progress: true
   group: ${{ github.workflow }}-${{ github.ref }}
 
+# Least privilege: PR code executes in this workflow (pytest), so the token
+# must never carry more than reading the checked-out tree.
 permissions:
   contents: read
 
@@ -30,6 +23,17 @@ jobs:
   validate:
     name: Validate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Pin syncs to the committed lockfile and never sync on run:
+    # plain `uv run` would otherwise re-resolve a drifted pyproject.toml,
+    # and project installs would execute PR-controlled build backends.
+    # UV_NO_SYNC makes --no-sync the default so a future `uv run`
+    # without the flag still cannot sync or install.
+    env:
+      UV_FROZEN: "1"
+      UV_NO_SYNC: "1"
+    permissions:
+      contents: read # Only reads the tree; PR-run tests get no write token
 
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -51,6 +55,11 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
+          # Untrusted runs (pull_request, merge_group) may restore the cache
+          # but never save it: code executed from a PR runs before the
+          # post-job cache save and could poison entries for later runs.
+          # Only direct pushes to main (trusted, reviewed code) populate it.
+          save-cache: ${{ github.event_name == 'push' }}
           # Never persist downloaded wheels: restoring a truncated one is how a
           # broken dependency reached every later run. Source builds stay cached.
           prune-cache: true
@@ -63,20 +72,20 @@ jobs:
               uv run --no-sync ruff --version &&
               uv run --no-sync pyrefly --version
           }
-          uv sync --no-install-project
+          uv sync --frozen --no-install-project
           if probe; then
             exit 0
           fi
           echo "::warning::Restored dependencies are unusable; clearing the uv cache and reinstalling"
           uv cache clean
-          uv sync --reinstall --no-install-project
+          uv sync --frozen --reinstall --no-install-project
           probe
 
       - name: Run tests
-        run: uv run pytest src/tests/
+        run: uv run --no-sync pytest src/tests/
 
       - name: Lint
-        run: uv run ruff check src/enshctl src/tests/
+        run: uv run --no-sync ruff check src/enshctl src/tests/
 
       - name: Typecheck
-        run: uv run pyrefly check --output-format=github
+        run: uv run --no-sync pyrefly check --output-format=github

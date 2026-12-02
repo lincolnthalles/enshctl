@@ -1,0 +1,10 @@
+# Changes to CI and release inputs always need the owner's review.
+# This only gates merges when branch protection on `main` enables
+# "Require review from Code Owners".
+/.github/workflows/ @lincolnthalles
+/.github/dependabot.yml @lincolnthalles
+/.github/CODEOWNERS @lincolnthalles
+/Dockerfile @lincolnthalles
+/pyproject.toml @lincolnthalles
+/uv.lock @lincolnthalles
+/vendor/ @lincolnthalles
