@@ -3,7 +3,7 @@ revision = 3
 requires-python = ">=3.14"
 
 [options]
-exclude-newer = "2026-11-24T22:25:51.332132317Z"
+exclude-newer = "2026-11-25T06:44:12.283972703Z"
 exclude-newer-span = "P7D"
 
 [[package]]
@@ -31,7 +31,7 @@ wheels = [
 
 [[package]]
 name = "enshrouded-server-container"
-version = "0.3.1"
+version = "0.3.2"
 source = { editable = "." }
 dependencies = [
     { name = "rich" },
